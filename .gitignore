@@ -1,0 +1,14 @@
+node_modules/
+.firebase/
+firebase-debug.log
+.env
+.env.local
+google-services.json
+GoogleService-Info.plist
+dist/
+build/
+.gradle/
+*.keystore
+.idea/
+*.iml
+.DS_Store
