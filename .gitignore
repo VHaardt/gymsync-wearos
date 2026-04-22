@@ -12,3 +12,11 @@ build/
 .idea/
 *.iml
 .DS_Store
+
+# Android/WearOS (additional)
+local.properties
+*.ap_
+*.dex
+captures/
+.externalNativeBuild/
+.cxx/
