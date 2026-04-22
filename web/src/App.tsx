@@ -11,10 +11,10 @@ export default function App() {
 
   return (
     <Routes>
-      <Route path="/login" element={user ? <Navigate to="/" /> : <Login />} />
-      <Route path="/" element={user ? <Dashboard /> : <Navigate to="/login" />} />
-      <Route path="/plans/:planId" element={user ? <PlanEditor /> : <Navigate to="/login" />} />
-      <Route path="*" element={<Navigate to="/" />} />
+      <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login />} />
+      <Route path="/" element={user ? <Dashboard /> : <Navigate to="/login" replace />} />
+      <Route path="/plans/:planId" element={user ? <PlanEditor /> : <Navigate to="/login" replace />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )
 }
