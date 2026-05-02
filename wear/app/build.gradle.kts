@@ -27,6 +27,9 @@ android {
 }
 
 dependencies {
+    // AndroidX Core
+    implementation("androidx.core:core-ktx:1.13.1")
+
     // Material Components (required for Theme.MaterialComponents theme in XML resources)
     implementation("com.google.android.material:material:1.12.0")
 
@@ -51,9 +54,9 @@ dependencies {
     implementation("com.google.android.gms:play-services-auth:21.1.1")
 
     // Room
-    implementation("androidx.room:room-runtime:2.6.1")
-    implementation("androidx.room:room-ktx:2.6.1")
-    ksp("androidx.room:room-compiler:2.6.1")
+    implementation("androidx.room:room-runtime:2.7.1")
+    implementation("androidx.room:room-ktx:2.7.1")
+    ksp("androidx.room:room-compiler:2.7.1")
 
     // Hilt
     implementation("com.google.dagger:hilt-android:2.59.2")
