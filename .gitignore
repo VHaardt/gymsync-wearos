@@ -20,3 +20,6 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+
+# Git worktrees
+.worktrees/
