@@ -121,6 +121,9 @@ class ExerciseViewModel @Inject constructor(
     private var restTimerJob: Job? = null
     private var sessionId: String = ""
     private val sessionFinished = AtomicBoolean(false)
+    // Accumulates CALORIES_TOTAL across exercise transitions — each endExercise+startExercise
+    // resets the Health Services session counter, so we snapshot before each transition.
+    private var accumulatedCalories: Double = 0.0
 
     init {
         viewModelScope.launch {
@@ -152,6 +155,8 @@ class ExerciseViewModel @Inject constructor(
     }
 
     fun startExercise(exerciseType: String) {
+        // Snapshot calories before endExercise resets the Health Services counter.
+        accumulatedCalories += caloriesKcal.value ?: 0.0
         restTimerJob?.cancel()
         _restSecondsLeft.value = null
         viewModelScope.launch { tracker.startOrContinue(exerciseType) }
@@ -221,7 +226,7 @@ class ExerciseViewModel @Inject constructor(
         val completedIds = _completedExerciseIds.value
         val sets = _totalSetsCompleted.value
         val hr = _avgHeartRate.value
-        val kcal = caloriesKcal.value
+        val kcal = (accumulatedCalories + (caloriesKcal.value ?: 0.0)).takeIf { it > 0.0 }
         val name = planName
         val pid = planId
         viewModelScope.launch {
