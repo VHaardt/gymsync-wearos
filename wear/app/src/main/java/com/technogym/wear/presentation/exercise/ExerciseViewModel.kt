@@ -1,7 +1,11 @@
 package com.technogym.wear.presentation.exercise
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.wear.tiles.TileService
+import com.technogym.wear.tile.GymSyncTileService
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.technogym.wear.data.local.PersonalRecordDao
 import com.technogym.wear.data.local.PlanDao
 import com.technogym.wear.data.local.WorkoutSessionDao
@@ -31,8 +35,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -40,6 +44,7 @@ data class ProgressionHint(val name: String, val currentWeightKg: Float)
 
 @HiltViewModel
 class ExerciseViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val planDao: PlanDao,
     private val workoutSessionDao: WorkoutSessionDao,
     private val personalRecordDao: PersonalRecordDao,
@@ -115,23 +120,43 @@ class ExerciseViewModel @Inject constructor(
     private val _sessionStartTimeMs = MutableStateFlow(0L)
     val sessionStartTimeMs: StateFlow<Long> = _sessionStartTimeMs.asStateFlow()
 
+    private val _activeExerciseId = MutableStateFlow<String?>(null)
+    val activeExerciseId: StateFlow<String?> = _activeExerciseId.asStateFlow()
+
+    private val _currentSet = MutableStateFlow(1)
+    val currentSet: StateFlow<Int> = _currentSet.asStateFlow()
+
+    private val _setCompletedGuard = MutableStateFlow(false)
+    val setCompletedGuard: StateFlow<Boolean> = _setCompletedGuard.asStateFlow()
+
+    private val _exerciseElapsedSeconds = MutableStateFlow(0)
+    val exerciseElapsedSeconds: StateFlow<Int> = _exerciseElapsedSeconds.asStateFlow()
+
+    private val _isExerciseTimerRunning = MutableStateFlow(false)
+    val isExerciseTimerRunning: StateFlow<Boolean> = _isExerciseTimerRunning.asStateFlow()
+
     private var planId: String = ""
     private var planName: String = ""
     private var sessionStartTime: Long = 0L
     private var restTimerJob: Job? = null
+    private var exerciseTimerJob: Job? = null
     private var sessionId: String = ""
     private val sessionFinished = AtomicBoolean(false)
     // Accumulates CALORIES_TOTAL across exercise transitions — each endExercise+startExercise
     // resets the Health Services session counter, so we snapshot before each transition.
-    private var accumulatedCalories: Double = 0.0
+    private val accumulatedCalories = MutableStateFlow(0.0)
+    private var heartRateSampleSum = 0.0
+    private var heartRateSampleCount = 0
 
     init {
         viewModelScope.launch {
             heartRateBpm
                 .filterNotNull()
-                .scan(0.0 to 0) { (sum, count), bpm -> (sum + bpm) to (count + 1) }
-                .drop(1)
-                .collect { (sum, count) -> _avgHeartRate.value = (sum / count).toInt() }
+                .collect { bpm ->
+                    heartRateSampleSum += bpm
+                    heartRateSampleCount += 1
+                    _avgHeartRate.value = (heartRateSampleSum / heartRateSampleCount).toInt()
+                }
         }
     }
 
@@ -148,22 +173,99 @@ class ExerciseViewModel @Inject constructor(
         sessionId = java.util.UUID.randomUUID().toString()
         sessionStartTime = System.currentTimeMillis()
         _sessionStartTimeMs.value = sessionStartTime
+        biometricStateHolder.reset()
+        heartRateSampleSum = 0.0
+        heartRateSampleCount = 0
+        _avgHeartRate.value = null
+        accumulatedCalories.value = 0.0
+        sessionFinished.set(false)
         val sid = sessionId
         viewModelScope.launch {
             firestoreRepo.createSession(planId = id, sessionId = sid)
         }
     }
 
-    fun startExercise(exerciseType: String) {
+    fun startExercise(
+        exerciseType: String,
+        exerciseId: String? = null,
+        autoStartTimedExercise: Boolean = false,
+        targetDurationSeconds: Int? = null,
+    ) {
         // Snapshot calories before endExercise resets the Health Services counter.
-        accumulatedCalories += caloriesKcal.value ?: 0.0
+        accumulatedCalories.update { it + (caloriesKcal.value ?: 0.0) }
         restTimerJob?.cancel()
         _restSecondsLeft.value = null
+        val exerciseChanged = exerciseId != null && exerciseId != _activeExerciseId.value
+        if (exerciseChanged) {
+            _activeExerciseId.value = exerciseId
+            _currentSet.value = 1
+            _setCompletedGuard.value = false
+            resetExerciseTimer()
+        }
+        if (exerciseChanged && autoStartTimedExercise && targetDurationSeconds != null) {
+            startExerciseTimer(targetDurationSeconds)
+        }
         viewModelScope.launch { tracker.startOrContinue(exerciseType) }
     }
 
-    fun markExerciseDone(exerciseId: String) {
+    fun setSetCompletedGuard(value: Boolean) {
+        _setCompletedGuard.value = value
+    }
+
+    fun tryActivateSetCompletedGuard(): Boolean {
+        return _setCompletedGuard.compareAndSet(expect = false, update = true)
+    }
+
+    fun advanceToNextSet() {
+        _currentSet.value += 1
+        _setCompletedGuard.value = false
+        resetExerciseTimer()
+    }
+
+    fun resetSetState(exerciseId: String) {
+        _activeExerciseId.value = exerciseId
+        _currentSet.value = 1
+        _setCompletedGuard.value = false
+        resetExerciseTimer()
+    }
+
+    fun startExerciseTimer(targetDurationSeconds: Int) {
+        if (_isExerciseTimerRunning.value || targetDurationSeconds <= 0) return
+        exerciseTimerJob?.cancel()
+        _isExerciseTimerRunning.value = true
+        exerciseTimerJob = viewModelScope.launch {
+            while (_exerciseElapsedSeconds.value < targetDurationSeconds) {
+                kotlinx.coroutines.delay(500L)
+                val nextValue = (_exerciseElapsedSeconds.value + 1).coerceAtMost(targetDurationSeconds)
+                _exerciseElapsedSeconds.value = nextValue
+            }
+            _isExerciseTimerRunning.value = false
+        }
+    }
+
+    fun stopExerciseTimer(resetElapsed: Boolean = false) {
+        exerciseTimerJob?.cancel()
+        exerciseTimerJob = null
+        _isExerciseTimerRunning.value = false
+        if (resetElapsed) {
+            _exerciseElapsedSeconds.value = 0
+        }
+    }
+
+    fun resetExerciseTimer() {
+        stopExerciseTimer(resetElapsed = true)
+    }
+
+    fun markExerciseDone(exerciseId: String, allSetsCompleted: Boolean = false) {
         _completedExerciseIds.value = _completedExerciseIds.value + exerciseId
+        if (allSetsCompleted) {
+            appSettings.incrementConsecutiveCompletions(exerciseId)
+            if (appSettings.getConsecutiveCompletions(exerciseId) >= 2) {
+                _progressionExerciseIds.value = _progressionExerciseIds.value + exerciseId
+            }
+        } else {
+            appSettings.resetConsecutiveCompletions(exerciseId)
+        }
     }
 
     fun areAllDone(): Boolean {
@@ -202,33 +304,35 @@ class ExerciseViewModel @Inject constructor(
                 val exerciseName = _exercises.value.find { it.id == exerciseId }?.name ?: exerciseId
                 val existing = personalRecordDao.getForExercise(exerciseId)
                 if (existing == null || actualWeightKg > existing.maxWeightKg) {
+                    val repsAtPR = _exercises.value.find { it.id == exerciseId }?.repsPerSet ?: 0
                     personalRecordDao.upsert(
                         PersonalRecordEntity(
                             exerciseId = exerciseId,
                             exerciseName = exerciseName,
                             maxWeightKg = actualWeightKg,
                             achievedAt = System.currentTimeMillis(),
+                            repsAtPR = repsAtPR,
                         )
                     )
                     _newPRsThisWorkout.value += 1
-                } else if (actualWeightKg == existing.maxWeightKg) {
-                    _progressionExerciseIds.value = _progressionExerciseIds.value + exerciseId
                 }
             }
         }
     }
 
     fun finishSession() {
-        if (!sessionFinished.compareAndSet(false, true)) return
         val sid = sessionId.takeIf { it.isNotEmpty() } ?: return
+        if (!sessionFinished.compareAndSet(false, true)) return
         val startTime = sessionStartTime
         val duration = ((System.currentTimeMillis() - startTime) / 1000).toInt()
         val completedIds = _completedExerciseIds.value
         val sets = _totalSetsCompleted.value
         val hr = _avgHeartRate.value
-        val kcal = (accumulatedCalories + (caloriesKcal.value ?: 0.0)).takeIf { it > 0.0 }
+        val kcal = (accumulatedCalories.value + (caloriesKcal.value ?: 0.0)).takeIf { it > 0.0 }
         val name = planName
         val pid = planId
+        appSettings.setLastWorkout(name, System.currentTimeMillis())
+        TileService.getUpdater(context).requestUpdate(GymSyncTileService::class.java)
         viewModelScope.launch {
             firestoreRepo.completeSession(sid)
             workoutSessionDao.insert(

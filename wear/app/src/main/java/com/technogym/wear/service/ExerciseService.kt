@@ -36,6 +36,7 @@ class ExerciseService : Service() {
     @Inject lateinit var biometricStateHolder: BiometricStateHolder
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var callbackRegistered = false
 
     private val updateCallback = object : ExerciseUpdateCallback {
         override fun onExerciseUpdateReceived(update: ExerciseUpdate) {
@@ -49,15 +50,16 @@ class ExerciseService : Service() {
 
         override fun onLapSummaryReceived(lapSummary: ExerciseLapSummary) {}
         override fun onAvailabilityChanged(dataType: DataType<*, *>, availability: Availability) {}
-        override fun onRegistered() {}
+        override fun onRegistered() {
+            callbackRegistered = true
+        }
         override fun onRegistrationFailed(throwable: Throwable) {
+            callbackRegistered = false
             Log.e("ExerciseService", "ExerciseUpdateCallback registration failed", throwable)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        biometricStateHolder.reset()
-
         val channelId = "exercise_channel"
         val channel = NotificationChannel(channelId, "Allenamento", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -85,14 +87,26 @@ class ExerciseService : Service() {
                 .apply { acquire(4 * 60 * 60 * 1000L) }
         }
 
-        exerciseClient.setUpdateCallback(updateCallback)
+        if (!callbackRegistered) {
+            exerciseClient.setUpdateCallback(updateCallback)
+        }
 
         return START_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        cleanup()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        cleanup()
+    }
+
+    private fun cleanup() {
         exerciseClient.clearUpdateCallbackAsync(updateCallback)
+        callbackRegistered = false
         wakeLock?.takeIf { it.isHeld }?.release()
         wakeLock = null
     }

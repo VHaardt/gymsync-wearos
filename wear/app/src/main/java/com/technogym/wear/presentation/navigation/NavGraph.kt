@@ -3,6 +3,7 @@ package com.technogym.wear.presentation.navigation
 import android.content.Context
 import android.media.ToneGenerator
 import android.media.AudioManager
+import com.technogym.wear.presentation.theme.LocalAppStrings
 import kotlinx.coroutines.delay
 import android.os.VibrationEffect
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,12 @@ import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -142,22 +149,26 @@ fun NavGraph() {
             val listTimeout by viewModel.inactivityTimeoutSeconds.collectAsState()
             val sessionStartMs by viewModel.sessionStartTimeMs.collectAsState()
 
-            val listDimContent: @Composable () -> Unit = {
-                var elapsedSeconds by remember { mutableLongStateOf(0L) }
-                LaunchedEffect(sessionStartMs) {
-                    while (true) {
-                        elapsedSeconds = if (sessionStartMs > 0L)
-                            (System.currentTimeMillis() - sessionStartMs) / 1_000L
-                        else 0L
-                        delay(1_000L)
-                    }
+            var listElapsedSeconds by remember { mutableLongStateOf(0L) }
+            LaunchedEffect(sessionStartMs) {
+                while (true) {
+                    listElapsedSeconds = if (sessionStartMs > 0L)
+                        (System.currentTimeMillis() - sessionStartMs) / 1_000L
+                    else 0L
+                    delay(1_000L)
                 }
+            }
+
+            val listDimContent: @Composable () -> Unit = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60),
+                        text = "%02d:%02d".format(
+                            (listElapsedSeconds / 60) / 60,
+                            (listElapsedSeconds / 60) % 60,
+                        ),
                         fontSize = 36.sp,
                         fontWeight = FontWeight.Light,
                         color = Color.White.copy(alpha = 0.8f),
@@ -176,7 +187,7 @@ fun NavGraph() {
                 exercises = exercises,
                 completedIds = completedIds,
                 reorderingId = reorderingId,
-                sessionStartMs = sessionStartMs,
+                elapsedSeconds = listElapsedSeconds,
                 onExerciseSelected = { exercise ->
                     navController.navigate("exercise_detail/$planId/${exercise.id}")
                 },
@@ -221,19 +232,44 @@ fun NavGraph() {
             val restTotalSeconds by viewModel.restTotalSeconds.collectAsState()
             val timerSoundEnabled by viewModel.timerSoundEnabled.collectAsState()
             val exerciseTimeout by viewModel.inactivityTimeoutSeconds.collectAsState()
-
-            var currentSet by rememberSaveable { mutableIntStateOf(1) }
-            var setCompletedGuard by rememberSaveable { mutableStateOf(false) }
+            val sessionStartMs by viewModel.sessionStartTimeMs.collectAsState()
+            val currentSet by viewModel.currentSet.collectAsState()
+            val setCompletedGuard by viewModel.setCompletedGuard.collectAsState()
+            val elapsedSeconds by viewModel.exerciseElapsedSeconds.collectAsState()
+            val isExerciseTimerRunning by viewModel.isExerciseTimerRunning.collectAsState()
+            val strings = LocalAppStrings.current
 
             val vibrator = LocalContext.current.getSystemService(android.os.Vibrator::class.java)
+            val targetDuration = exercise.durationSeconds ?: 600
+            val totalSets = when (exercise.type) {
+                "isometric" -> 2
+                else -> exercise.sets ?: 1
+            }
+            val restDurationSeconds = when (exercise.type) {
+                "isometric" -> 30
+                else -> exercise.restSeconds ?: 60
+            }
+            var sessionElapsedSeconds by remember { mutableLongStateOf(0L) }
 
-            LaunchedEffect(exerciseId) {
-                currentSet = 1
-                viewModel.startExercise(exercise.exerciseType)
+            LaunchedEffect(sessionStartMs) {
+                while (true) {
+                    sessionElapsedSeconds = if (sessionStartMs > 0L) {
+                        (System.currentTimeMillis() - sessionStartMs) / 1_000L
+                    } else {
+                        0L
+                    }
+                    delay(1_000L)
+                }
             }
 
-            // Reset debounce guard each time the set number advances
-            LaunchedEffect(currentSet) { setCompletedGuard = false }
+            LaunchedEffect(exerciseId) {
+                viewModel.startExercise(
+                    exerciseType = exercise.exerciseType,
+                    exerciseId = exerciseId,
+                    autoStartTimedExercise = exercise.type == "cardio",
+                    targetDurationSeconds = targetDuration,
+                )
+            }
 
             // 3-2-1 countdown pulses
             LaunchedEffect(restSecondsLeft) {
@@ -263,24 +299,9 @@ fun NavGraph() {
                 }
             }
 
-            // Hoist timer state so dim content can read it regardless of exercise phase
-            var elapsedSeconds by rememberSaveable { mutableIntStateOf(0) }
-            val targetDuration = exercise.durationSeconds ?: 600
-            LaunchedEffect(exerciseId) {
-                if (exercise.type != "strength") {
-                    elapsedSeconds = 0
-                    val startTimeMs = System.currentTimeMillis()
-                    while (elapsedSeconds < targetDuration) {
-                        kotlinx.coroutines.delay(500L)
-                        elapsedSeconds = ((System.currentTimeMillis() - startTimeMs) / 1_000L)
-                            .toInt().coerceAtMost(targetDuration)
-                    }
-                }
-            }
-
             // Countdown vibration for last 3 seconds of cardio/isometric exercises
             LaunchedEffect(elapsedSeconds) {
-                if (exercise.type != "strength" && restSecondsLeft == null) {
+                if (exercise.type != "strength" && restSecondsLeft == null && isExerciseTimerRunning) {
                     val remaining = (targetDuration - elapsedSeconds).coerceAtLeast(0)
                     when (remaining) {
                         3, 2, 1 -> vibrator?.vibrate(
@@ -331,7 +352,7 @@ fun NavGraph() {
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "$currentSet / ${exercise.sets ?: 1}",
+                                text = "$currentSet / $totalSets",
                                 fontSize = 32.sp,
                                 fontWeight = FontWeight.Black,
                                 color = Color.White.copy(alpha = 0.85f),
@@ -352,8 +373,9 @@ fun NavGraph() {
                 }
             }
 
-            fun finishExercise() {
-                viewModel.markExerciseDone(exerciseId)
+            fun finishExercise(allSetsCompleted: Boolean = false) {
+                viewModel.stopExerciseTimer(resetElapsed = true)
+                viewModel.markExerciseDone(exerciseId, allSetsCompleted)
                 if (viewModel.areAllDone()) {
                     viewModel.finishSession()
                     navController.popBackStack()
@@ -363,34 +385,109 @@ fun NavGraph() {
                 }
             }
 
+            fun handleStrengthSetCompleted() {
+                if (!viewModel.tryActivateSetCompletedGuard()) return
+                viewModel.logCompletedSet(exerciseId, currentSet, exercise.weightKg ?: 0f)
+                if (currentSet < totalSets) {
+                    viewModel.startRestTimer(restDurationSeconds)
+                    viewModel.advanceToNextSet()
+                } else {
+                    finishExercise(allSetsCompleted = true)
+                }
+            }
+
+            fun handleIsometricPrimaryAction() {
+                when {
+                    restSecondsLeft != null -> viewModel.startRestTimer(0)
+                    isExerciseTimerRunning -> {
+                        if (!viewModel.tryActivateSetCompletedGuard()) return
+                        viewModel.stopExerciseTimer()
+                        viewModel.logCompletedSet(exerciseId, currentSet, 0f)
+                        if (currentSet < totalSets) {
+                            viewModel.startRestTimer(restDurationSeconds)
+                            viewModel.advanceToNextSet()
+                        } else {
+                            finishExercise(allSetsCompleted = true)
+                        }
+                    }
+                    else -> viewModel.startExerciseTimer(targetDuration)
+                }
+            }
+
+            LaunchedEffect(exercise.type, elapsedSeconds, isExerciseTimerRunning, restSecondsLeft, currentSet) {
+                if (exercise.type == "isometric" &&
+                    restSecondsLeft == null &&
+                    !isExerciseTimerRunning &&
+                    elapsedSeconds >= targetDuration &&
+                    !setCompletedGuard
+                ) {
+                    if (!viewModel.tryActivateSetCompletedGuard()) return@LaunchedEffect
+                    viewModel.logCompletedSet(exerciseId, currentSet, 0f)
+                    if (currentSet < totalSets) {
+                        viewModel.startRestTimer(restDurationSeconds)
+                        viewModel.advanceToNextSet()
+                    } else {
+                        finishExercise(allSetsCompleted = true)
+                    }
+                }
+            }
+
+            val stemFocus = remember { FocusRequester() }
+            LaunchedEffect(exerciseId) { stemFocus.requestFocus() }
+
             InactivityDimOverlay(
                 timeoutSeconds = exerciseTimeout,
                 dimContent = exerciseDimContent,
             ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusRequester(stemFocus)
+                    .focusable()
+                    .onKeyEvent { event ->
+                        when (
+                            resolveStemButtonAction(
+                                isKeyUp = event.type == KeyEventType.KeyUp,
+                                keyCode = event.nativeKeyEvent.keyCode,
+                                hasActiveRest = restSecondsLeft != null,
+                                exerciseType = exercise.type,
+                            )
+                        ) {
+                            StemButtonAction.SKIP_REST -> {
+                                viewModel.startRestTimer(0)
+                                true
+                            }
+                            StemButtonAction.COMPLETE_STRENGTH_SET -> {
+                                handleStrengthSetCompleted()
+                                true
+                            }
+                            StemButtonAction.HANDLE_ISOMETRIC_PRIMARY_ACTION -> {
+                                handleIsometricPrimaryAction()
+                                true
+                            }
+                            StemButtonAction.FINISH_EXERCISE -> {
+                                finishExercise()
+                                true
+                            }
+                            null -> false
+                        }
+                    }
+            ) {
             when {
                 restSecondsLeft != null -> RestTimerScreen(
+                    workoutElapsedSeconds = sessionElapsedSeconds,
                     secondsLeft = restSecondsLeft!!,
                     totalSeconds = restTotalSeconds,
                     onSkip = { viewModel.startRestTimer(0) },
                 )
                 exercise.type == "strength" -> StrengthScreen(
                     exerciseName = exercise.name,
+                    workoutElapsedSeconds = sessionElapsedSeconds,
                     currentSet = currentSet,
-                    totalSets = exercise.sets ?: 1,
+                    totalSets = totalSets,
                     repsPerSet = exercise.repsPerSet ?: 0,
                     weightKg = exercise.weightKg ?: 0f,
-                    onSetCompleted = {
-                        if (!setCompletedGuard) {
-                            setCompletedGuard = true
-                            viewModel.logCompletedSet(exerciseId, currentSet, exercise.weightKg ?: 0f)
-                            if (currentSet < (exercise.sets ?: 1)) {
-                                viewModel.startRestTimer(exercise.restSeconds ?: 60)
-                                currentSet++
-                            } else {
-                                finishExercise()
-                            }
-                        }
-                    },
+                    onSetCompleted = ::handleStrengthSetCompleted,
                     onOpenSettings = {
                         navController.navigate("exercise_settings/$planId/$exerciseId")
                     },
@@ -402,18 +499,33 @@ fun NavGraph() {
 
                     CardioScreen(
                         exerciseName = exercise.name,
+                        workoutElapsedSeconds = sessionElapsedSeconds,
                         elapsedSeconds = elapsedSeconds,
                         targetDurationSeconds = targetDuration,
                         heartRateBpm = heartRateBpm,
                         distanceMeters = distanceMeters,
                         speedKmh = speedKmh,
-                        onFinish = { finishExercise() },
+                        currentSet = if (exercise.type == "isometric") currentSet else null,
+                        totalSets = if (exercise.type == "isometric") totalSets else null,
+                        isTimerRunning = isExerciseTimerRunning,
+                        primaryActionLabel = when {
+                            exercise.type == "isometric" && !isExerciseTimerRunning -> strings.startTimer
+                            else -> strings.finishExercise
+                        },
+                        onPrimaryAction = {
+                            if (exercise.type == "isometric") {
+                                handleIsometricPrimaryAction()
+                            } else {
+                                finishExercise()
+                            }
+                        },
                         onOpenSettings = {
                             navController.navigate("exercise_settings/$planId/$exerciseId")
                         },
                     )
                 }
             }
+            } // Box
             }
         }
 

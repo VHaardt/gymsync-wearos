@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { onAuthStateChanged, signInWithPopup, signOut, GoogleAuthProvider, User } from 'firebase/auth'
+import { onAuthStateChanged, signInWithPopup, signOut, GoogleAuthProvider } from 'firebase/auth'
+import type { User } from 'firebase/auth'
 import { auth } from '../firebase'
 
 const provider = new GoogleAuthProvider()

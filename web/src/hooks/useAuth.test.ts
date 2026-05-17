@@ -6,7 +6,7 @@ const mockUser = { uid: 'user123', email: 'test@test.com', displayName: 'Test Us
 let authStateCallback: ((user: any) => void) | null = null
 
 vi.mock('firebase/auth', () => ({
-  onAuthStateChanged: vi.fn((auth, cb) => {
+  onAuthStateChanged: vi.fn((_auth, cb) => {
     authStateCallback = cb
     return vi.fn()
   }),
